@@ -49,17 +49,7 @@ public sealed class PlaceOrderService
         if (res is null || (int?)res["code"] != 1)
             return null; // 查詢失敗：保守起見不阻擋（跟原腳本一致），但呼叫端應該提示使用者留意
 
-        var items = NormalizeToList(res["data"]);
-        var want = commonName.Trim().ToLowerInvariant();
-
-        items = items.Where(item =>
-        {
-            var cn = (item["commonName"]?.GetValue<string>() ?? "").Trim().ToLowerInvariant();
-            if (cn == want) return true;
-            var domains = item["domains"] as JsonArray;
-            return domains?.Any(d => (d?.GetValue<string>() ?? "").Trim().ToLowerInvariant() == want) ?? false;
-        }).ToList();
-
+        var items = MatchListItems(res["data"], commonName);
         if (items.Count == 0) return null;
 
         var pending = items.FirstOrDefault(i => i["status"]?.GetValue<string>() == "PENDING");
@@ -233,6 +223,25 @@ public sealed class PlaceOrderService
         if (response["errors"] is not null)
             parts.Add("errors=" + response["errors"]!.ToJsonString());
         return parts.Count > 0 ? string.Join(" | ", parts) : response.ToJsonString();
+    }
+
+    /// <summary>
+    /// /ssl/list 的 domainName 是模糊搜尋：查 genesyslogic.com 會連 genesyslogic.com.tw 一起回來。
+    /// 這裡只留真的屬於這個網域的訂單——CommonName 完全相同的優先；都沒有才看 domains（SAN）清單裡有沒有完全相同的。
+    /// 下單查重、重簽找 certId 都要先過這一關，不然會拿到別的網域的訂單。
+    /// </summary>
+    public static List<JsonNode> MatchListItems(JsonNode? data, string commonName)
+    {
+        var want = commonName.Trim().ToLowerInvariant();
+        var items = NormalizeToList(data);
+
+        var byCn = items.Where(i => Normalize(i["commonName"]) == want).ToList();
+        if (byCn.Count > 0) return byCn;
+
+        return items.Where(i => i["domains"] is JsonArray domains && domains.Any(d => Normalize(d) == want)).ToList();
+
+        static string Normalize(JsonNode? node) =>
+            (node is JsonValue v && v.TryGetValue<string>(out var s) ? s : "").Trim().ToLowerInvariant();
     }
 
     private static List<JsonNode> NormalizeToList(JsonNode? data) => data switch

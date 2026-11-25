@@ -128,16 +128,15 @@ public sealed class ReissueService
         var res = await _api.CallAsync("/ssl/list", new Dictionary<string, string> { ["domainName"] = commonName });
         if (res is null || (int?)res["code"] != 1) return false;
 
-        var items = res["data"] switch
-        {
-            JsonArray arr => arr.Where(x => x is not null),
-            JsonNode single => [single],
-            null => Enumerable.Empty<JsonNode>(),
-        };
-        return items.Any();
+        return PlaceOrderService.MatchListItems(res["data"], commonName).Count > 0;
     }
 
-    /// <summary>比照 9_Reissue.ps1 的 Resolve-CertId：先讀本機 .certid，讀不到才查 /ssl/list 反查。</summary>
+    /// <summary>
+    /// 比照 9_Reissue.ps1 的 Resolve-CertId：先讀本機 .certid，讀不到才查 /ssl/list 反查。
+    /// ★ /ssl/list 是模糊搜尋（查 genesyslogic.com 會連 genesyslogic.com.tw 一起回來），
+    /// 一定要先篩掉別的網域的訂單，不然會把這份 CSR 換發到別人的訂閱上。
+    /// 同一個網域有好幾張已簽發的，挑到期日最晚的（目前在用的那張）。
+    /// </summary>
     private async Task<string?> ResolveCertIdAsync(string commonName, string certIdFile)
     {
         if (File.Exists(certIdFile))
@@ -149,16 +148,14 @@ public sealed class ReissueService
         var res = await _api.CallAsync("/ssl/list", new Dictionary<string, string> { ["domainName"] = commonName });
         if (res is null || (int?)res["code"] != 1) return null;
 
-        var items = res["data"] switch
-        {
-            JsonArray arr => arr.Where(x => x is not null).Select(x => x!).ToList(),
-            JsonNode single => [single],
-            null => new List<JsonNode>(),
-        };
+        var items = PlaceOrderService.MatchListItems(res["data"], commonName);
         if (items.Count == 0) return null;
 
         var issuedStatuses = new[] { "COMPLETE", "REISSUED", "RENEWED" };
-        var pick = items.FirstOrDefault(i => issuedStatuses.Contains(i["status"]?.GetValue<string>())) ?? items[0];
+        var pick = items
+            .Where(i => issuedStatuses.Contains(i["status"]?.GetValue<string>()))
+            .OrderByDescending(i => DateTime.TryParse(i["endDate"]?.GetValue<string>(), out var end) ? end : DateTime.MinValue)
+            .FirstOrDefault() ?? items[0];
         return pick["certId"]?.GetValue<string>();
     }
 }
