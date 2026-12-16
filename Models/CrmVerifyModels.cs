@@ -12,4 +12,5 @@ public sealed record CrmVerifyResult(
     CrmVerifyOutcome Outcome,
     List<CrmFieldDiff> Diffs,
     string? Note = null,
-    string? DetailUrl = null);
+    string? DetailUrl = null,
+    int FilledCount = 0);

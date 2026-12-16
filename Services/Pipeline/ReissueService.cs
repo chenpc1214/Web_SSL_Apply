@@ -21,6 +21,7 @@ public sealed class ReissueService
     private readonly DomainRepository _domainRepo;
     private readonly CsrService _csrSvc;
     private readonly CertificateOrderRepository _orderRepo;
+    private readonly NicSrsDomainLookupService _lookup;
 
     public ReissueService(
         WorkRootResolver workRoot,
@@ -28,7 +29,8 @@ public sealed class ReissueService
         NicSrsConfigLoader configLoader,
         DomainRepository domainRepo,
         CsrService csrSvc,
-        CertificateOrderRepository orderRepo)
+        CertificateOrderRepository orderRepo,
+        NicSrsDomainLookupService lookup)
     {
         _workRoot = workRoot;
         _api = api;
@@ -36,6 +38,7 @@ public sealed class ReissueService
         _domainRepo = domainRepo;
         _csrSvc = csrSvc;
         _orderRepo = orderRepo;
+        _lookup = lookup;
     }
 
     public async Task<OrderPlacementResult> ReissueAsync(string commonName, string dcvMethod, string? workRootOverride = null)
@@ -48,6 +51,11 @@ public sealed class ReissueService
         var workDir = Path.Combine(_workRoot.Resolve(workRootOverride), folderName);
         var csrFile = Path.Combine(workDir, $"{folderName}_CSR.csr");
         var certIdFile = Path.Combine(workDir, $"{folderName}.certid");
+
+        // 先找原訂單再產生 CSR：網域名稱對不上就停在這裡，不會留下用錯名稱建的資料夾。
+        var (certId, problem) = await ResolveCertIdAsync(commonName, certIdFile);
+        if (certId is null)
+            return new OrderPlacementResult(commonName, false, true, problem ?? "找不到原訂單，無法重簽。");
 
         // 資料夾裡已經有完整的 CSR/私鑰（例如使用者剛在步驟2做過）就直接沿用，不重新產生
         // 白做工；只有資料夾不存在、或存在但檔案殘缺時才刪除重建。
@@ -72,10 +80,6 @@ public sealed class ReissueService
             if (!csrResult.Success)
                 return new OrderPlacementResult(commonName, false, false, $"重新產生 CSR/私鑰失敗: {csrResult.Message}");
         }
-
-        var certId = await ResolveCertIdAsync(commonName, certIdFile);
-        if (string.IsNullOrWhiteSpace(certId))
-            return new OrderPlacementResult(commonName, false, true, "找不到這個網域現有的 certId（本機沒有、雲端 /ssl/list 也查不到），無法重簽。");
 
         var cfg = _configLoader.LoadRequireApiToken();
         if (cfg.Administrator is null)
@@ -132,30 +136,23 @@ public sealed class ReissueService
     }
 
     /// <summary>
-    /// 比照 9_Reissue.ps1 的 Resolve-CertId：先讀本機 .certid，讀不到才查 /ssl/list 反查。
-    /// ★ /ssl/list 是模糊搜尋（查 genesyslogic.com 會連 genesyslogic.com.tw 一起回來），
-    /// 一定要先篩掉別的網域的訂單，不然會把這份 CSR 換發到別人的訂閱上。
-    /// 同一個網域有好幾張已簽發的，挑到期日最晚的（目前在用的那張）。
+    /// 比照 9_Reissue.ps1 的 Resolve-CertId：先讀本機 .certid，讀不到才查 NicSRS。
+    /// ★ 主網域一定要跟原訂單完全相同（有沒有 www 也算不同），不同就回傳原因、不送出——
+    /// CSR 的主網域對不上原訂單，重簽會失敗，也可能換發到別的訂閱上。
     /// </summary>
-    private async Task<string?> ResolveCertIdAsync(string commonName, string certIdFile)
+    private async Task<(string? CertId, string? Problem)> ResolveCertIdAsync(string commonName, string certIdFile)
     {
         if (File.Exists(certIdFile))
         {
             var local = (await File.ReadAllTextAsync(certIdFile)).Trim();
-            if (!string.IsNullOrWhiteSpace(local)) return local;
+            if (!string.IsNullOrWhiteSpace(local)) return (local, null);
         }
 
-        var res = await _api.CallAsync("/ssl/list", new Dictionary<string, string> { ["domainName"] = commonName });
-        if (res is null || (int?)res["code"] != 1) return null;
-
-        var items = PlaceOrderService.MatchListItems(res["data"], commonName);
-        if (items.Count == 0) return null;
-
-        var issuedStatuses = new[] { "COMPLETE", "REISSUED", "RENEWED" };
-        var pick = items
-            .Where(i => issuedStatuses.Contains(i["status"]?.GetValue<string>()))
-            .OrderByDescending(i => DateTime.TryParse(i["endDate"]?.GetValue<string>(), out var end) ? end : DateTime.MinValue)
-            .FirstOrDefault() ?? items[0];
-        return pick["certId"]?.GetValue<string>();
+        var lookup = await _lookup.LookupAsync(commonName);
+        if (lookup.Error is not null) return (null, $"查不到原訂單：{lookup.Error}，這次沒有送出。");
+        if (lookup.Same?.CertId is { } certId) return (certId, null);
+        if (lookup.Other is { } other)
+            return (null, $"原訂單是 {other.CommonName}，跟 {commonName} 不一致，沒有送出。請回步驟1按「查 NicSRS 原網域」改名後再重簽。");
+        return (null, "找不到這個網域現有的 certId（本機沒有、NicSRS 也查不到主網域相同的訂單），無法重簽。");
     }
 }

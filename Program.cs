@@ -40,6 +40,7 @@ builder.Services.AddSingleton<WinScpBridgeClient>();
 builder.Services.AddSingleton<ValidationUploadService>();
 builder.Services.AddSingleton<WebConfigPatchService>();
 builder.Services.AddSingleton<NicSrsApiClient>();
+builder.Services.AddSingleton<NicSrsDomainLookupService>();
 builder.Services.AddSingleton<CertCollectService>();
 builder.Services.AddSingleton<CertFileScanService>();
 builder.Services.AddSingleton<PfxPasswordService>();

@@ -13,6 +13,7 @@ public sealed class CrmLoginRequiredException : Exception
 /// Verify-FromCrm.ps1 的 C# 對應：用「藝誠內部案件管控系統」校對 Domains 的
 /// IP / FtpUser / FtpPass / Locality。★ 只查詢、不寫回 CRM，也不會自動改資料庫——
 /// 差異只顯示在畫面上，要不要採用由使用者自己判斷、去 /domains 頁手動修改。
+/// 「從 CRM 帶入」（FillBlanks）也只填畫面上空白的欄位，使用者按「儲存」才會真的寫入。
 /// Cookie 有 reCAPTCHA 擋著沒辦法自動登入，需使用者自行從瀏覽器複製貼上。
 /// </summary>
 public sealed class CrmVerifyService
@@ -131,6 +132,56 @@ public sealed class CrmVerifyService
                 onResult(new CrmVerifyResult(caseNo, row.CommonName, CrmVerifyOutcome.Error, [], ex.Message));
             }
         }
+    }
+
+    /// <summary>「從 CRM 帶入」要查的列：有案件編號、有網域，而且 IP/FtpUser/FtpPass 至少一格空白。</summary>
+    public static bool CanFill(DomainRecord row) =>
+        !string.IsNullOrWhiteSpace(row.Id) && !string.IsNullOrWhiteSpace(row.CommonName) && HasBlank(row);
+
+    public static bool HasBlank(DomainRecord row) => row.Ip == "" || row.FtpUser == "" || row.FtpPass == "";
+
+    /// <summary>
+    /// 把校對結果裡 CRM 的 IP/FtpUser/FtpPass 填進畫面上對應的列，只填空白的，已經有值的不覆蓋。
+    /// 查詢途中使用者可能還在改表格，所以用案件編號＋網域重新找列、填之前再看一次是不是空白。
+    /// 回傳更新過的結果：帶入的欄位從差異拿掉，剩下的差異留給使用者自己判斷。
+    /// </summary>
+    public static CrmVerifyResult FillBlanks(IEnumerable<DomainRecord> rows, CrmVerifyResult result)
+    {
+        if (result.Outcome is not (CrmVerifyOutcome.Ok or CrmVerifyOutcome.Diff)) return result;
+        var row = rows.FirstOrDefault(r => r.Id == result.CaseNo && r.CommonName == result.CommonName);
+        if (row is null) return result;
+
+        var filled = new List<string>();
+        foreach (var diff in result.Diffs.Where(d => d.CrmValue != ""))
+        {
+            switch (diff.Field)
+            {
+                case "IP" when row.Ip == "": row.Ip = diff.CrmValue; break;
+                case "FtpUser" when row.FtpUser == "": row.FtpUser = diff.CrmValue; break;
+                case "FtpPass" when row.FtpPass == "": row.FtpPass = diff.CrmValue; break;
+                default: continue;
+            }
+            filled.Add(diff.Field);
+        }
+
+        var missing = new List<string>();
+        if (row.Ip == "") missing.Add("IP");
+        if (row.FtpUser == "") missing.Add("FtpUser");
+        if (row.FtpPass == "") missing.Add("FtpPass");
+
+        var notes = new List<string>();
+        if (filled.Count > 0) notes.Add($"已帶入：{string.Join("、", filled)}");
+        if (missing.Count > 0) notes.Add($"CRM 也是空白，要自己填：{string.Join("、", missing)}");
+        if (!string.IsNullOrEmpty(result.Note)) notes.Add(result.Note);
+
+        var remaining = result.Diffs.Where(d => !filled.Contains(d.Field)).ToList();
+        return result with
+        {
+            Outcome = remaining.Count == 0 ? CrmVerifyOutcome.Ok : CrmVerifyOutcome.Diff,
+            Diffs = remaining,
+            Note = notes.Count == 0 ? null : string.Join("；", notes),
+            FilledCount = filled.Count,
+        };
     }
 
     private static async Task<string?> FindInternalIdAsync(HttpClient client, string searchUrl, string caseNo, int delayMs, CancellationToken ct)

@@ -228,7 +228,7 @@ public sealed class PlaceOrderService
     /// <summary>
     /// /ssl/list 的 domainName 是模糊搜尋：查 genesyslogic.com 會連 genesyslogic.com.tw 一起回來。
     /// 這裡只留真的屬於這個網域的訂單——CommonName 完全相同的優先；都沒有才看 domains（SAN）清單裡有沒有完全相同的。
-    /// 下單查重、重簽找 certId 都要先過這一關，不然會拿到別的網域的訂單。
+    /// 下單查重要先過這一關，不然會拿到別的網域的訂單。重簽找 certId 要求主網域完全相同，見 NicSrsDomainLookupService。
     /// </summary>
     public static List<JsonNode> MatchListItems(JsonNode? data, string commonName)
     {
@@ -244,7 +244,7 @@ public sealed class PlaceOrderService
             (node is JsonValue v && v.TryGetValue<string>(out var s) ? s : "").Trim().ToLowerInvariant();
     }
 
-    private static List<JsonNode> NormalizeToList(JsonNode? data) => data switch
+    public static List<JsonNode> NormalizeToList(JsonNode? data) => data switch
     {
         JsonArray arr => arr.Where(x => x is not null).Select(x => x!).ToList(),
         JsonNode single => [single],

@@ -116,6 +116,7 @@ else
                     <div class="hint text-uppercase" style="font-size:0.7rem; letter-spacing:.05em;">資料維護</div>
                     <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
                         <button class="btn btn-outline-secondary" @onclick="AddRow">新增列</button>
+                        <button class="btn btn-outline-primary" @onclick="() => RunCrm(fill: true)" disabled="@_crmRunning" title="用 ID（案件編號）查 CRM，只填空白的 IP／FtpUser／FtpPass，已經有值的不會覆蓋；帶入後要按「儲存」才會寫入">@(_crmRunning && _crmFilling ? "帶入中..." : "從 CRM 帶入 IP / FTP")</button>
                         <button class="btn btn-primary" @onclick="RequestSave">儲存</button>
                         <button class="btn btn-outline-secondary" @onclick="RequestReload" title="重新讀取 CSV（例如剛在 Excel 改過）">重新載入</button>
                     </div>
@@ -127,7 +128,7 @@ else
                     <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
                         <button class="btn btn-outline-primary" @onclick="RunDnsCheck" disabled="@_checking">@(_checking ? "檢查中..." : "全部 DNS 檢查")</button>
                         <button class="btn btn-outline-primary" @onclick="RunFtpCheck" disabled="@_ftpChecking">@(_ftpChecking ? "驗證中..." : "FTP 驗證")</button>
-                        <button class="btn btn-outline-primary" @onclick="RunCrmVerify" disabled="@_crmRunning">@(_crmRunning ? "校對中..." : "CRM 校對")</button>
+                        <button class="btn btn-outline-primary" @onclick="() => RunCrm(fill: false)" disabled="@_crmRunning">@(_crmRunning && !_crmFilling ? "校對中..." : "CRM 校對")</button>
                         @if (_crmRunning)
                         {
                             <button class="btn btn-outline-danger btn-sm" @onclick="StopCrmVerify">停止</button>
@@ -199,7 +200,7 @@ else
         <div class="card mb-4">
             <div class="card-body">
                 <div class="section-title"><i class="bi bi-person-check me-1"></i>CRM 校對結果</div>
-                <p class="hint">只顯示差異，不會自動改資料；覺得 CRM 的值才對，自己回上面表格改掉再按「儲存」。</p>
+                <p class="hint">只顯示差異，「CRM 校對」不會自動改資料，「從 CRM 帶入」只填空白的欄位；覺得 CRM 的值才對，自己回上面表格改掉再按「儲存」。</p>
                 <div class="table-responsive">
                     <table class="table table-sm align-middle">
                         <thead><tr><th style="width:14%">Case No</th><th style="width:20%">CommonName</th><th>Result</th></tr></thead>
@@ -259,6 +260,7 @@ else
     private bool _ftpChecking;
     private readonly List<CrmVerifyResult> _crmResults = [];
     private bool _crmRunning;
+    private bool _crmFilling;
     private CancellationTokenSource? _crmCts;
 
     private int _pageSize = 20;
@@ -612,7 +614,9 @@ else
         finally { _ftpChecking = false; }
     }
 
-    private async Task RunCrmVerify()
+    /// <summary>fill=false：「CRM 校對」，只顯示差異。fill=true：「從 CRM 帶入」，只查有空白的列，
+    /// 並把 CRM 的 IP/FtpUser/FtpPass 填進空白格（見 CrmVerifyService.FillBlanks），不會自動存檔。</summary>
+    private async Task RunCrm(bool fill)
     {
         var settings = CrmSettingsRepo.Load();
         if (string.IsNullOrWhiteSpace(settings.Cookie))
@@ -621,6 +625,16 @@ else
             return;
         }
 
+        var targets = fill ? _rows.Where(CrmVerifyService.CanFill).ToList() : _rows;
+        var noId = _rows.Count(r => !string.IsNullOrWhiteSpace(r.CommonName) && string.IsNullOrWhiteSpace(r.Id) && CrmVerifyService.HasBlank(r));
+        var noIdHint = noId > 0 ? $"另有 {noId} 筆沒填 ID（案件編號），查不了 CRM。" : "";
+        if (fill && targets.Count == 0)
+        {
+            _saveMessage = $"沒有可以帶入的網域：要有 ID 和 CommonName，而且 IP／FtpUser／FtpPass 有空白才會查。{noIdHint}";
+            return;
+        }
+
+        _crmFilling = fill;
         _crmRunning = true;
         _crmResults.Clear();
         _dnsResults = null;
@@ -628,10 +642,10 @@ else
         _crmCts = new CancellationTokenSource();
         try
         {
-            await CrmVerifySvc.VerifyAsync(_rows, targetIdFilter: null, settings.Cookie, settings.BaseUrl,
+            await CrmVerifySvc.VerifyAsync(targets, targetIdFilter: null, settings.Cookie, settings.BaseUrl,
                 result => InvokeAsync(() =>
                 {
-                    _crmResults.Add(result);
+                    _crmResults.Add(fill ? CrmVerifyService.FillBlanks(targets, result) : result);
                     StateHasChanged();
                 }),
                 _crmCts.Token);
@@ -640,6 +654,11 @@ else
         {
             _crmRunning = false;
             StateHasChanged();
+        }
+        if (fill)
+        {
+            var filledRows = _crmResults.Count(r => r.FilledCount > 0);
+            _saveMessage = $"CRM 查了 {_crmResults.Count} 筆，帶入 {filledRows} 筆{(filledRows > 0 ? "，還沒存檔，確認後請按「儲存」" : "")}。{noIdHint}";
         }
     }
 

@@ -94,6 +94,20 @@ public sealed class DomainRepository
         }
     }
 
+    /// <summary>改網域名稱，同一筆資料繼續用——訂單、憑證檔紀錄用 DomainId 關聯，會跟著新名稱走。
+    /// SaveAll 是用 CommonName 認資料的，直接改名存檔會變成新增一筆、舊的留著。
+    /// 找不到舊名稱、或新名稱已經是另一筆資料時不做事，回傳 false。</summary>
+    public bool Rename(string oldName, string newName)
+    {
+        using var db = _dbFactory.CreateDbContext();
+        var entity = FindByName(db, oldName);
+        if (entity is null || FindByName(db, newName) is not null) return false;
+        entity.CommonName = newName.Trim();
+        entity.UpdatedAt = DateTime.Now;
+        db.SaveChanges();
+        return true;
+    }
+
     /// <summary>用 SQL 找單一網域（不分大小寫），不把整張 Domains 表撈進記憶體再比對。</summary>
     internal static DomainEntity? FindByName(AppDbContext db, string commonName)
     {
