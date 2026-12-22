@@ -37,9 +37,37 @@
                 @if (_batchRunning)
                 {
                     <button class="btn btn-outline-danger btn-sm" @onclick="StopBatch">停止批次</button>
-                    <span class="text-muted">執行中… @_batchDone / @_batchTotal</span>
+                    <span class="text-muted">執行中… @_batchResults.Count / @_batchTotal</span>
                 }
             </div>
+
+            @if (_batchResults.Count > 0)
+            {
+                var successCount = _batchResults.Count(r => IsBatchSuccess(r));
+                var failedCount = _batchResults.Count - successCount;
+                <div class="mt-3">
+                    <div class="fw-semibold mb-2">批次結果：成功 @successCount／失敗 @failedCount</div>
+                    <div class="table-responsive">
+                        <table class="table table-sm">
+                            <thead><tr><th>CommonName</th><th>web.config Rule</th><th>Validation Upload</th></tr></thead>
+                            <tbody>
+                                @foreach (var r in _batchResults)
+                                {
+                                    <tr>
+                                        <td>@r.CommonName</td>
+                                        <td class="hint">@r.Patch.Outcome — @r.Patch.Message</td>
+                                        <td class="hint">@r.Upload.Outcome — @r.Upload.Message</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    @if (failedCount > 0)
+                    {
+                        <button class="btn btn-outline-danger btn-sm" disabled="@_busy" @onclick="RetryFailed">重試失敗（@failedCount）</button>
+                    }
+                </div>
+            }
         </div>
     </div>
 
@@ -107,8 +135,20 @@
     private bool _busy;
     private bool _batchRunning;
     private CancellationTokenSource? _batchCts;
-    private int _batchDone;
     private int _batchTotal;
+
+    private sealed record BatchStepResult(string CommonName, WebConfigPatchResult Patch, ValidationUploadResult Upload);
+    private readonly List<BatchStepResult> _batchResults = [];
+
+    private static bool IsBatchSuccess(BatchStepResult r) =>
+        r.Patch.Outcome is WebConfigOutcome.Patched or WebConfigOutcome.AlreadyPatched &&
+        r.Upload.Outcome is UploadOutcome.Success;
+
+    private void RetryFailed()
+    {
+        foreach (var r in _batchResults.Where(r => !IsBatchSuccess(r)))
+            _selected.Add(r.CommonName);
+    }
 
     private List<DomainRecord> PagedVisible => _visible.Skip((CurrentPage - 1) * PageSize).Take(PageSize).ToList();
 
@@ -178,7 +218,7 @@
         _batchCts = new CancellationTokenSource();
         var targets = _visible.Where(r => _selected.Contains(r.CommonName)).ToList();
         _batchTotal = targets.Count;
-        _batchDone = 0;
+        _batchResults.Clear();
         try
         {
             foreach (var row in targets)
@@ -190,8 +230,8 @@
                 var upload = await Task.Run(() => DoUpload(row));
                 AppendLog($"[{row.CommonName}] 上傳驗證檔: {upload.Outcome} — {upload.Message}");
 
+                _batchResults.Add(new BatchStepResult(row.CommonName, patch, upload));
                 _selected.Remove(row.CommonName);
-                _batchDone++;
                 StateHasChanged();
 
                 try { await Task.Delay(500, _batchCts.Token); }
