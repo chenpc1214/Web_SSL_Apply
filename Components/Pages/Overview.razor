@@ -5,6 +5,7 @@
 @inject DomainRepository DomainRepo
 @inject CertificateOrderRepository OrderRepo
 @inject CertificateFileRepository FileRepo
+@inject OrderStatusService OrderStatusSvc
 @inject NavigationManager Nav
 @inject NicSrsConfigLoader ConfigLoader
 @inject CsrService CsrSvc
@@ -274,6 +275,8 @@
     private Dictionary<string, OrderSummary> _orderMap = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, CertFileSummary> _fileMap = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, DateTime> _holdMap = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>還沒簽發、而且是用重發／更新送出的網域（看資料夾的送出紀錄檔）。</summary>
+    private HashSet<string> _reissueSubmitted = new(StringComparer.OrdinalIgnoreCase);
     private int _pageSize = 20;
 
     // 預設照 CommonName 升冪，跟原本 LoadAll() 撈出來的順序一致。
@@ -409,17 +412,18 @@
     }
 
     /// <summary>「下一步該去哪」分組——沿用各步驟頁自己 VisibleRows 的判斷邏輯，不是另外發明
-    /// 一套規則。完全跑完（IsCompleted）的不會出現在下面四組，那些留給下面完整清單處理；
-    /// 標記「正在準備續約/重簽」（PendingRenewal，見 PendingRenewalGroups）的也不會混進這
-    /// 四組——不管它本地是已完成正準備重簽，還是反查到 NicSRS 既有訂閱但本地零紀錄，都
-    /// 統一在待換發清單處理，不跟這四組「還沒完成」的網域混在一起（語意不一樣）。</summary>
+    /// 一套規則。完全跑完（IsCompleted）的不會出現在下面這些分組，那些留給下面完整清單處理；
+    /// 標記「正在準備續約/重簽」（PendingRenewal，見 PendingRenewalGroups）的也不會混進
+    /// 這些分組——不管它本地是已完成正準備重簽，還是反查到 NicSRS 既有訂閱但本地零紀錄，都
+    /// 統一在待換發清單處理，不跟這些「還沒完成」的網域混在一起（語意不一樣）。</summary>
     private List<PendingGroup> NewCertGroups
     {
         get
         {
             var needsCsr = new List<DomainRecord>();
             var needsOrder = new List<DomainRecord>();
-            var waitingIssuance = new List<DomainRecord>();
+            var waitingRenew = new List<DomainRecord>();
+            var waitingReissue = new List<DomainRecord>();
             var needsPfx = new List<DomainRecord>();
 
             foreach (var row in _rows)
@@ -440,7 +444,9 @@
                 }
                 else if (order.Status != "Issued" && !hasPfx)
                 {
-                    waitingIssuance.Add(row);
+                    // 看不出模式的放續約那組，步驟4、5兩個模式都會顯示它
+                    if (_reissueSubmitted.Contains(row.CommonName.Trim())) waitingReissue.Add(row);
+                    else waitingRenew.Add(row);
                 }
             }
 
@@ -448,7 +454,8 @@
             [
                 new("待步驟2（建立 CSR）", "csr", FlowMode.Renew, needsCsr),
                 new("待步驟3（下單）", "order", FlowMode.Renew, needsOrder),
-                new("待步驟4/5（web.config 放行 / 等待簽發）", "upload", FlowMode.Renew, waitingIssuance),
+                new("續約：待步驟4/5（web.config 放行 / 等待簽發）", "upload", FlowMode.Renew, waitingRenew),
+                new("重發／更新：待步驟4/5（web.config 放行 / 等待簽發）", "upload", FlowMode.Reissue, waitingReissue),
                 new("待步驟6（打包 PFX）", "pfx", FlowMode.Renew, needsPfx),
             ];
         }
@@ -516,6 +523,10 @@
         _pendingRenewalMap = DomainRepo.LoadPendingRenewalMap();
         _pendingModeMap = DomainRepo.LoadPendingModeMap();
         _orderMap = OrderRepo.GetLatestAll();
+        _reissueSubmitted = _orderMap
+            .Where(x => x.Value.Status != "Issued" && OrderStatusSvc.SubmittedMode(x.Key) == FlowMode.Reissue)
+            .Select(x => x.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         _fileMap = FileRepo.GetAllByDomain();
         _holdMap = DomainRepo.LoadHoldMap();
         _pageSize = ConfigLoader.Load().PageSize;

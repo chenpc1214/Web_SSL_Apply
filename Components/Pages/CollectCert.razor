@@ -16,7 +16,7 @@
 <PageTitle>步驟5 · 等待簽發</PageTitle>
 
 <h1 class="h3 mb-1">步驟5 · 等待簽發</h1>
-<p class="hint mb-4">逐一查詢憑證是否已簽發，單一網域卡住不會擋住其他網域。只顯示已下單、還沒簽發的網域；已簽發的請到 <a href="/overview">總覽</a> 查看。</p>
+<p class="hint mb-4">逐一查詢憑證是否已簽發，單一網域卡住不會擋住其他網域。只顯示目前模式已送出、還沒簽發的網域；已簽發的請到 <a href="/overview">總覽</a> 查看。</p>
 
 <div class="card mb-4">
     <div class="card-body">
@@ -107,8 +107,9 @@
 
     protected override void OnInitialized()
     {
-        // 這頁的行為跟模式無關，只擋掉網址裡沒有模式的情況（模式在 /renew/...、/reissue/... 路徑裡）。
-        if (FlowModeRoute.FromUri(Nav) is null) { Nav.NavigateTo("/"); return; }
+        // 兩個模式的操作一樣，模式只用來篩選清單（模式在 /renew/...、/reissue/... 路徑裡）。
+        if (FlowModeRoute.FromUri(Nav) is not { } mode) { Nav.NavigateTo("/"); return; }
+        _mode = mode;
 
         _rows = DomainRepo.LoadAll();
         ReloadOrders();
@@ -141,9 +142,18 @@
     /// IssuedAt；資料庫沒記錄到的（例如終端機 .ps1 時代的網域）再看資料夾有沒有 .replace.json。</summary>
     private HashSet<string> _reissueNames = new(StringComparer.OrdinalIgnoreCase);
 
+    private FlowMode _mode;
+
+    /// <summary>另一個模式送出的網域，這頁不顯示。看不出模式的不會放進來，兩個模式都看得到。</summary>
+    private HashSet<string> _otherModeNames = new(StringComparer.OrdinalIgnoreCase);
+
     private void ReloadOrders()
     {
         _orderMap = OrderRepo.GetLatestAll();
+        _otherModeNames = _orderMap
+            .Where(x => x.Value.Status != "Issued" && (OrderStatusSvc.SubmittedMode(x.Key) ?? _mode) != _mode)
+            .Select(x => x.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         _holdMap = DomainRepo.LoadHoldMap();
         _reissueNames = VisibleRows
             .Select(r => r.CommonName.Trim())
@@ -222,9 +232,10 @@
         AppendLog($"[{name}] 已從資料庫刪除{folderMessage}。");
     }
 
-    /// <summary>只留「有訂單、還沒簽發」的——沒下單的沒東西可查，已簽發的不用再輪詢。</summary>
+    /// <summary>只留「這個模式送出、還沒簽發」的——沒下單的沒東西可查，已簽發的不用再輪詢。</summary>
     private List<DomainRecord> VisibleRows => _rows.Where(r =>
-        _orderMap.GetValueOrDefault(r.CommonName.Trim()) is { Status: not "Issued" }).ToList();
+        _orderMap.GetValueOrDefault(r.CommonName.Trim()) is { Status: not "Issued" } &&
+        !_otherModeNames.Contains(r.CommonName.Trim())).ToList();
 
     private int _pageSize = 20;
     private int PageSize => _pageSize;

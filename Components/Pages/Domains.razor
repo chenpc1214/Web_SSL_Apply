@@ -31,8 +31,9 @@
         {
             <li><strong>查 NicSRS 原網域</strong>：確認當初申請時有沒有 www，不一致就改成原網域，不然步驟3會被擋下。</li>
         }
-        <li><strong>從 CRM 帶入 IP / FTP</strong>：用 ID 查 CRM，只填空白的 IP、FtpUser、FtpPass。</li>
-        <li>自己補上其他欄位：FtpFolder、Locality@(IsReissueMode ? "" : "、ProductCode、Years")。</li>
+        <li><strong>從 CRM 帶入 IP / FTP / 縣市</strong>：用 ID 查 CRM，只填空白的 IP、FtpUser、FtpPass、Locality。Locality 是從客戶地址推的，推不出來會留空，要自己選。</li>
+        <li>自己補上其他欄位：FtpFolder@(IsReissueMode ? "" : "、ProductCode、Years")，以及沒帶到的 Locality。</li>
+        <li><strong>手動 FTP</strong>（IP 右邊的「手動」）：客戶的 FTP 不開放外部連線時勾選，FTP 欄位會變灰不用填，FTP 驗證和步驟4批次都會略過，驗證檔和 web.config 由你自己放。勾選記在這個瀏覽器，不會寫入資料庫。</li>
         <li><strong>全部 DNS 檢查</strong>、<strong>FTP 驗證</strong>：確認網域指向的 IP 正確、FTP 連得上。有問題就直接改表格再驗一次。</li>
         <li><strong>儲存</strong>：前面的步驟都只改畫面，按了才會寫入資料庫。接著到步驟2。</li>
     </ol>
@@ -47,6 +48,7 @@
                 <thead>
                     <tr>
                         <th>ID</th><th>CommonName</th><th>Organization</th><th>IP</th>
+                        <th title="手動 FTP：客戶的 FTP 不開放外部連線時勾選，FTP 驗證和步驟4批次都會略過，檔案由自己手動放">手動</th>
                         <th>FtpUser</th><th>FtpPass</th><th>FtpFolder</th>
                         @if (!IsReissueMode)
                         {
@@ -65,9 +67,15 @@
                             <td data-label="CommonName"><input class="form-control form-control-sm" style="min-width:24ch" @bind="row.CommonName" @bind:after="() => AutoFillOrganization(row)" /></td>
                             <td data-label="Organization"><input class="form-control form-control-sm" style="min-width:16ch" @bind="row.Organization" /></td>
                             <td data-label="IP"><input class="form-control form-control-sm" style="min-width:14ch" @bind="row.Ip" /></td>
-                            <td data-label="FtpUser"><input class="form-control form-control-sm" style="min-width:14ch" @bind="row.FtpUser" /></td>
-                            <td data-label="FtpPass"><input class="form-control form-control-sm" style="min-width:14ch" type="text" @bind="row.FtpPass" /></td>
-                            <td data-label="FtpFolder"><input class="form-control form-control-sm" style="min-width:16ch" @bind="row.FtpFolder" /></td>
+                            @{ var manualFtp = _manualFtp.Contains(row.CommonName); }
+                            <td data-label="手動 FTP" class="text-center">
+                                <input class="form-check-input" type="checkbox" title="手動 FTP：勾選後立即生效，不用按「儲存」；FTP 欄位會變灰，已填的值保留" disabled="@string.IsNullOrWhiteSpace(row.CommonName)"
+                                       checked="@manualFtp"
+                                       @onchange="e => _manualFtp.SetAsync(JS, row.CommonName, (bool)e.Value!)" />
+                            </td>
+                            <td data-label="FtpUser"><input class="form-control form-control-sm" style="min-width:14ch" disabled="@manualFtp" @bind="row.FtpUser" /></td>
+                            <td data-label="FtpPass"><input class="form-control form-control-sm" style="min-width:14ch" type="text" disabled="@manualFtp" @bind="row.FtpPass" /></td>
+                            <td data-label="FtpFolder"><input class="form-control form-control-sm" style="min-width:16ch" disabled="@manualFtp" @bind="row.FtpFolder" /></td>
                             @if (!IsReissueMode)
                             {
                                 <td data-label="ProductCode">
@@ -116,7 +124,7 @@
             <div class="hint text-uppercase" style="font-size:0.7rem; letter-spacing:.05em;">資料維護</div>
             <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
                 <button class="btn btn-outline-secondary" @onclick="AddRow">新增列</button>
-                <button class="btn btn-outline-primary" @onclick="() => RunCrm(fill: true)" disabled="@AnyCheckRunning" title="用 ID（案件編號）查 CRM，只填空白的 IP／FtpUser／FtpPass，已經有值的不會覆蓋；帶入後要按「儲存」才會寫入">@(_crmRunning && _crmFilling ? "帶入中..." : "從 CRM 帶入 IP / FTP")</button>
+                <button class="btn btn-outline-primary" @onclick="() => RunCrm(fill: true)" disabled="@AnyCheckRunning" title="用 ID（案件編號）查 CRM，只填空白的 IP／FtpUser／FtpPass／Locality，已經有值的不會覆蓋；Locality 是從地址推的，推不出來要自己選。帶入後要按「儲存」才會寫入">@(_crmRunning && _crmFilling ? "帶入中..." : "從 CRM 帶入 IP / FTP / 縣市")</button>
                 @if (IsReissueMode)
                 {
                     <button class="btn btn-outline-primary" @onclick="RunLookup" disabled="@AnyCheckRunning" title="查當初在 NicSRS 申請時，用的是有 www 還是沒有 www 的網域">@(_lookupRunning ? "查詢中..." : "查 NicSRS 原網域")</button>
@@ -345,6 +353,7 @@
 
     private readonly List<ValidationUploadResult> _ftpResults = [];
     private bool _ftpChecking;
+    private readonly ManualFtpMarks _manualFtp = new();
 
     private SslWebConsole.Services.FlowMode _mode;
     private bool IsReissueMode => _mode == SslWebConsole.Services.FlowMode.Reissue;
@@ -442,6 +451,12 @@
     /// OnBeforeInternalNavigation 攔不到站內導覽。關分頁、重新整理仍交給 ConfirmExternalNavigation。</summary>
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            await _manualFtp.LoadAsync(JS);
+            StateHasChanged();
+        }
+
         _guardSynced = true;
         try { await JS.InvokeVoidAsync("unsavedGuard.update", HasUnsavedChanges, "這頁有修改還沒按「儲存」，離開的話這些修改會不見。"); }
         catch (JSDisconnectedException) { }
@@ -878,9 +893,12 @@
         ClearCheckResults();
         try
         {
-            foreach (var row in VisibleRows.Where(r => !string.IsNullOrWhiteSpace(r.CommonName) && !string.IsNullOrWhiteSpace(r.Ip)))
+            foreach (var row in VisibleRows.Where(r => !string.IsNullOrWhiteSpace(r.CommonName) &&
+                                                       (!string.IsNullOrWhiteSpace(r.Ip) || _manualFtp.Contains(r.CommonName))))
             {
-                var result = await Task.Run(() => FtpSvc.Upload(row, testMode: true));
+                var result = _manualFtp.Contains(row.CommonName)
+                    ? new ValidationUploadResult(row.CommonName.Trim(), UploadOutcome.Skipped, "已勾選手動 FTP，沒有連線")
+                    : await Task.Run(() => FtpSvc.Upload(row, testMode: true));
                 _ftpResults.Add(result);
                 StateHasChanged();
             }
@@ -928,7 +946,7 @@
         var noIdHint = noId > 0 ? $"另有 {noId} 筆沒填 ID（案件編號），查不了 CRM。" : "";
         if (fill && targets.Count == 0)
         {
-            _saveMessage = $"沒有可以帶入的網域：要有 ID 和 CommonName，而且 IP／FtpUser／FtpPass 有空白才會查。{noIdHint}";
+            _saveMessage = $"沒有可以帶入的網域：要有 ID 和 CommonName，而且 IP／FtpUser／FtpPass／Locality 有空白才會查。{noIdHint}";
             return;
         }
 

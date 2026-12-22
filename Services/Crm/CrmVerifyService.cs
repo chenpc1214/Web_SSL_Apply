@@ -134,14 +134,14 @@ public sealed class CrmVerifyService
         }
     }
 
-    /// <summary>「從 CRM 帶入」要查的列：有案件編號、有網域，而且 IP/FtpUser/FtpPass 至少一格空白。</summary>
+    /// <summary>「從 CRM 帶入」要查的列：有案件編號、有網域，而且 IP/FtpUser/FtpPass/Locality 至少一格空白。</summary>
     public static bool CanFill(DomainRecord row) =>
         !string.IsNullOrWhiteSpace(row.Id) && !string.IsNullOrWhiteSpace(row.CommonName) && HasBlank(row);
 
-    public static bool HasBlank(DomainRecord row) => row.Ip == "" || row.FtpUser == "" || row.FtpPass == "";
+    public static bool HasBlank(DomainRecord row) => row.Ip == "" || row.FtpUser == "" || row.FtpPass == "" || (row.Locality ?? "") == "";
 
     /// <summary>
-    /// 把校對結果裡 CRM 的 IP/FtpUser/FtpPass 填進畫面上對應的列，只填空白的，已經有值的不覆蓋。
+    /// 把校對結果裡 CRM 的 IP/FtpUser/FtpPass/Locality（從地址推的縣市）填進畫面上對應的列，只填空白的，已經有值的不覆蓋。
     /// 查詢途中使用者可能還在改表格，所以用案件編號＋網域重新找列、填之前再看一次是不是空白。
     /// 回傳更新過的結果：帶入的欄位從差異拿掉，剩下的差異留給使用者自己判斷。
     /// </summary>
@@ -159,6 +159,7 @@ public sealed class CrmVerifyService
                 case "IP" when row.Ip == "": row.Ip = diff.CrmValue; break;
                 case "FtpUser" when row.FtpUser == "": row.FtpUser = diff.CrmValue; break;
                 case "FtpPass" when row.FtpPass == "": row.FtpPass = diff.CrmValue; break;
+                case "Locality" when (row.Locality ?? "") == "": row.Locality = diff.CrmValue; break;
                 default: continue;
             }
             filled.Add(diff.Field);
@@ -168,10 +169,14 @@ public sealed class CrmVerifyService
         if (row.Ip == "") missing.Add("IP");
         if (row.FtpUser == "") missing.Add("FtpUser");
         if (row.FtpPass == "") missing.Add("FtpPass");
+        if ((row.Locality ?? "") == "") missing.Add("Locality");
 
         var notes = new List<string>();
         if (filled.Count > 0) notes.Add($"已帶入：{string.Join("、", filled)}");
-        if (missing.Count > 0) notes.Add($"CRM 也是空白，要自己填：{string.Join("、", missing)}");
+        var blankInCrm = missing.Where(f => f != "Locality").ToList();
+        if (blankInCrm.Count > 0) notes.Add($"CRM 也是空白，要自己填：{string.Join("、", blankInCrm)}");
+        // 縣市是從地址推的，地址對應不到時 result.Note 會寫原因；CRM 沒填地址的話這裡補一句
+        if (missing.Contains("Locality") && string.IsNullOrEmpty(result.Note)) notes.Add("CRM 沒有地址，Locality 要自己選");
         if (!string.IsNullOrEmpty(result.Note)) notes.Add(result.Note);
 
         var remaining = result.Diffs.Where(d => !filled.Contains(d.Field)).ToList();

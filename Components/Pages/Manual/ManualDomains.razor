@@ -116,7 +116,7 @@ else
                     <div class="hint text-uppercase" style="font-size:0.7rem; letter-spacing:.05em;">資料維護</div>
                     <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
                         <button class="btn btn-outline-secondary" @onclick="AddRow">新增列</button>
-                        <button class="btn btn-outline-primary" @onclick="() => RunCrm(fill: true)" disabled="@_crmRunning" title="用 ID（案件編號）查 CRM，只填空白的 IP／FtpUser／FtpPass，已經有值的不會覆蓋；帶入後要按「儲存」才會寫入">@(_crmRunning && _crmFilling ? "帶入中..." : "從 CRM 帶入 IP / FTP")</button>
+                        <button class="btn btn-outline-primary" @onclick="() => RunCrm(fill: true)" disabled="@_crmRunning" title="用 ID（案件編號）查 CRM，只填空白的 IP／FtpUser／FtpPass／Locality，已經有值的不會覆蓋；Locality 是從地址推的，推不出來要自己選。帶入後要按「儲存」才會寫入">@(_crmRunning && _crmFilling ? "帶入中..." : "從 CRM 帶入 IP / FTP / 縣市")</button>
                         <button class="btn btn-primary" @onclick="RequestSave">儲存</button>
                         <button class="btn btn-outline-secondary" @onclick="RequestReload" title="重新讀取 CSV（例如剛在 Excel 改過）">重新載入</button>
                     </div>
@@ -630,7 +630,7 @@ else
         var noIdHint = noId > 0 ? $"另有 {noId} 筆沒填 ID（案件編號），查不了 CRM。" : "";
         if (fill && targets.Count == 0)
         {
-            _saveMessage = $"沒有可以帶入的網域：要有 ID 和 CommonName，而且 IP／FtpUser／FtpPass 有空白才會查。{noIdHint}";
+            _saveMessage = $"沒有可以帶入的網域：要有 ID 和 CommonName，而且 IP／FtpUser／FtpPass／Locality 有空白才會查。{noIdHint}";
             return;
         }
 

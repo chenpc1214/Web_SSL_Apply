@@ -9,6 +9,7 @@
 @inject WebConfigPatchService WebConfigSvc
 @inject CertificateFileRepository FileRepo
 @inject CertificateOrderRepository OrderRepo
+@inject OrderStatusService OrderStatusSvc
 @inject NicSrsConfigLoader ConfigLoader
 @inject NavigationManager Nav
 @inject IJSRuntime JS
@@ -21,12 +22,12 @@
 }
 
 <h1 class="h3 mb-1">步驟4 · web.config 放行 / 上傳驗證檔</h1>
-<p class="hint mb-4">只顯示已下單、PFX 還沒打包的網域；已完成的請到 <a href="/overview">總覽</a> 查看。</p>
+<p class="hint mb-4">只顯示目前模式已送出、PFX 還沒打包的網域；已完成的請到 <a href="/overview">總覽</a> 查看。</p>
 
 <div class="card mb-4">
     <div class="card-body">
         <div class="section-title"><i class="bi bi-collection me-1"></i>批次處理</div>
-        <p class="hint">依序對選取的網域做「注入放行規則」+「上傳驗證檔」，不會同時平行呼叫；單筆失敗不影響其他筆。</p>
+        <p class="hint">依序對選取的網域做「注入放行規則」+「上傳驗證檔」，不會同時平行呼叫；單筆失敗不影響其他筆。標示「手動 FTP」的網域不會連線，請自己放好驗證檔和 web.config 放行規則，再到步驟5。</p>
         <div class="d-flex gap-2 flex-wrap align-items-center">
             <button class="btn btn-outline-secondary btn-sm" disabled="@_busy" @onclick="SelectAll">全選</button>
             <button class="btn btn-outline-secondary btn-sm" disabled="@_busy" @onclick="() => _selected.Clear()">取消全選</button>
@@ -79,9 +80,10 @@
                     @foreach (var row in PagedRows)
                     {
                         var hasCertId = _orderMap.ContainsKey(row.CommonName.Trim());
+                        var manual = _manualFtp.Contains(row.CommonName);
                         <tr>
                             <td>
-                                <input class="form-check-input" type="checkbox" disabled="@(!hasCertId || _busy)"
+                                <input class="form-check-input" type="checkbox" disabled="@(!hasCertId || manual || _busy)"
                                        checked="@_selected.Contains(row.CommonName)"
                                        @onchange="e => ToggleSelected(row.CommonName, (bool)e.Value!)" />
                             </td>
@@ -96,11 +98,16 @@
                                 {
                                     <span class="badge text-bg-warning">未下單</span>
                                 }
+                                @if (manual)
+                                {
+                                    <span class="badge text-bg-secondary">手動 FTP</span>
+                                }
                             </td>
                             <td class="d-flex gap-2 flex-wrap">
-                                <button class="btn btn-outline-primary btn-sm" disabled="@(!hasCertId || _busy)" @onclick="() => PatchWebConfig(row)">注入放行規則</button>
-                                <button class="btn btn-outline-primary btn-sm" disabled="@(!hasCertId || _busy)" @onclick="() => UploadValidation(row)">上傳驗證檔</button>
-                                <button class="btn btn-outline-danger btn-sm" disabled="@(!hasCertId || _busy)" @onclick="() => RestoreWebConfig(row)">還原 web.config</button>
+                                <button class="btn btn-outline-primary btn-sm" disabled="@(!hasCertId || manual || _busy)" @onclick="() => PatchWebConfig(row)">注入放行規則</button>
+                                <button class="btn btn-outline-primary btn-sm" disabled="@(!hasCertId || manual || _busy)" @onclick="() => UploadValidation(row)">上傳驗證檔</button>
+                                <button class="btn btn-outline-danger btn-sm" disabled="@(!hasCertId || manual || _busy)" @onclick="() => RestoreWebConfig(row)">還原 web.config</button>
+                                <button class="btn btn-outline-secondary btn-sm" disabled="@_busy" title="客戶的 FTP 不開放外部連線時，改成自己手動放檔案" @onclick="() => SetManualFtp(row, !manual)">@(manual ? "改回自動 FTP" : "改為手動 FTP")</button>
                             </td>
                         </tr>
                     }
@@ -126,6 +133,7 @@
     private bool _busy;
 
     private readonly HashSet<string> _selected = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ManualFtpMarks _manualFtp = new();
     private bool _batchRunning;
     private CancellationTokenSource? _batchCts;
     private readonly List<BatchStepResult> _batchResults = new();
@@ -133,19 +141,20 @@
 
     protected override void OnInitialized()
     {
-        // 這頁的行為跟模式無關，只擋掉網址裡沒有模式的情況（模式在 /renew/...、/reissue/... 路徑裡）。
-        if (FlowModeRoute.FromUri(Nav) is null) { Nav.NavigateTo("/"); return; }
+        // 兩個模式的操作一樣，模式只用來篩選清單（模式在 /renew/...、/reissue/... 路徑裡）。
+        if (FlowModeRoute.FromUri(Nav) is not { } mode) { Nav.NavigateTo("/"); return; }
 
         _rows = DomainRepo.LoadAll();
         _orderMap = OrderRepo.GetLatestAll();
         var fileMap = FileRepo.GetAllByDomain();
         _visibleRows = _rows.Where(r =>
             _orderMap.ContainsKey(r.CommonName.Trim()) &&
-            !fileMap.ContainsKey(r.CommonName.Trim())).ToList();
+            !fileMap.ContainsKey(r.CommonName.Trim()) &&
+            (OrderStatusSvc.SubmittedMode(r.CommonName.Trim()) ?? mode) == mode).ToList();
         _pageSize = ConfigLoader.Load().PageSize;
     }
 
-    /// <summary>只留「有訂單、但 PFX 還沒打包」的——還沒下單的沒東西可做，已經打包完代表整條流程跑完了。
+    /// <summary>只留「這個模式送出、但 PFX 還沒打包」的（看不出模式的兩邊都顯示）——還沒下單的沒東西可做，已經打包完代表整條流程跑完了。
     /// 這頁的動作（上傳驗證檔、web.config 注入/還原）不會改變訂單或打包狀態，所以載入時算一次就好，
     /// 不用每次重繪都查資料庫。</summary>
     private List<DomainRecord> _visibleRows = [];
@@ -200,8 +209,15 @@
 
     private void SelectAll()
     {
-        foreach (var row in VisibleRows)
+        foreach (var row in VisibleRows.Where(r => !_manualFtp.Contains(r.CommonName)))
             _selected.Add(row.CommonName);
+    }
+
+    /// <summary>網域下單後就不在步驟1了，到這頁才發現 FTP 連不上（或要改回來）時在這裡切換。</summary>
+    private async Task SetManualFtp(DomainRecord row, bool manual)
+    {
+        await _manualFtp.SetAsync(JS, row.CommonName, manual);
+        _selected.RemoveWhere(_manualFtp.Contains);
     }
 
     private static bool IsBatchSuccess(BatchStepResult r) =>
@@ -259,6 +275,13 @@
     /// 取消還沒開始的部分（已經跑完的結果不會撤銷）。</summary>
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            await _manualFtp.LoadAsync(JS);
+            _selected.RemoveWhere(_manualFtp.Contains);
+            StateHasChanged();
+        }
+
         _guardSynced = true;
         try { await JS.InvokeVoidAsync("unsavedGuard.update", _batchRunning, "批次還在執行中，離開的話還沒開始的會停止（已經跑完的不會被撤銷）。"); }
         catch (JSDisconnectedException) { }
@@ -278,7 +301,7 @@
 
     private void RetryFailed()
     {
-        foreach (var r in _batchResults.Where(r => !IsBatchSuccess(r)))
+        foreach (var r in _batchResults.Where(r => !IsBatchSuccess(r) && !_manualFtp.Contains(r.CommonName)))
             _selected.Add(r.CommonName);
     }
 }

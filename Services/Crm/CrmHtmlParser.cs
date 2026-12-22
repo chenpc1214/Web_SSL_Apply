@@ -85,6 +85,14 @@ public static partial class CrmHtmlParser
     [GeneratedRegex(@"^(中華民國|台灣|臺灣)[^\p{IsCJKUnifiedIdeographs}]*")]
     private static partial Regex LeadingCountryRegex();
 
+    // 地址中間出現的「XX市／XX縣」（例如前面多了公司名稱或「地址：」），開頭比對不到時才用。
+    [GeneratedRegex(@"(台北|臺北|新北|桃園|台中|臺中|台南|臺南|高雄|基隆|新竹|苗栗|彰化|南投|雲林|嘉義|屏東|宜蘭|花蓮|台東|臺東|澎湖|金門|連江)[市縣]")]
+    private static partial Regex CityAnywhereRegex();
+
+    /// <summary>
+    /// 從 CRM 地址推縣市。業務登打格式不一，對應不到的回 Locality=""，畫面上由使用者自己選。
+    /// 台北縣是新北市的舊名，要對到 New Taipei，不能只看前兩個字對成 Taipei。
+    /// </summary>
     public static (string City, string Locality) ConvertToLocality(string? address)
     {
         if (string.IsNullOrWhiteSpace(address)) return ("", "");
@@ -92,8 +100,15 @@ public static partial class CrmHtmlParser
         addr = LeadingCountryRegex().Replace(addr, "");
         addr = LeadingNonChineseRegex().Replace(addr, "");
         if (addr.Length < 2) return ("", "");
+
+        if (addr.StartsWith("台北縣") || addr.StartsWith("臺北縣")) return (addr[..3], "New Taipei");
         var city = addr[..2];
-        return LocalityMap.TryGetValue(city, out var locality) ? (city, locality) : (city, "");
+        if (LocalityMap.TryGetValue(city, out var locality)) return (city, locality);
+
+        var m = CityAnywhereRegex().Match(addr);
+        if (m.Success)
+            return m.Value is "台北縣" or "臺北縣" ? (m.Value, "New Taipei") : (m.Groups[1].Value, LocalityMap[m.Groups[1].Value]);
+        return (city, "");
     }
 
     public static CrmDetail ParseDetail(string html)
